@@ -52,3 +52,58 @@ def test_non_429_error_exits_1(local_server, capsys):
     out = capsys.readouterr()
     assert rc == 1
     assert "标的数量超限" in out.err
+
+
+def test_emit_flushes_when_piped(monkeypatch):
+    # stdout is block-buffered when piped; ws output must not sit in the buffer.
+    import io
+
+    class Pipe(io.StringIO):
+        flushes = 0
+
+        def isatty(self):
+            return False
+
+        def flush(self):
+            Pipe.flushes += 1
+
+    pipe = Pipe()
+    monkeypatch.setattr("sys.stdout", pipe)
+    cli._emit({"symbol": "600519.SH"}, compact=True)
+    assert pipe.getvalue() == '{"symbol":"600519.SH"}\n'
+    assert Pipe.flushes >= 1
+
+
+def test_ws_stops_on_broken_pipe(monkeypatch):
+    # `easytick ws ... | head`: once the reader exits, stop instead of reconnecting.
+    import os
+    import types
+
+    r, w = os.pipe()
+    os.close(r)
+    out = os.fdopen(w, "w")
+    monkeypatch.setattr("sys.stdout", out)
+
+    class FakeWS:
+        closed = False
+
+        def on_quotes(self, fn):
+            self.fn = fn
+
+        def on_error(self, fn):
+            pass
+
+        def subscribe(self, channel, symbols):
+            pass
+
+        def connect(self):
+            self.fn([{"symbol": "600519.SH"}, {"symbol": "000001.SZ"}])
+
+        def close(self):
+            self.closed = True
+
+    ws = FakeWS()
+    args = cli._build_parser().parse_args(["ws", "600519.SH"])
+    assert cli._cmd_ws(types.SimpleNamespace(ws=ws), args) is None
+    assert ws.closed
+    out.close()  # stdout now points at devnull; closing must not raise

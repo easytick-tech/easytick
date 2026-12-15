@@ -36,7 +36,9 @@ def _emit(obj: Any, *, compact: bool) -> None:
         text = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
     else:
         text = json.dumps(obj, ensure_ascii=False, indent=2)
-    print(text)
+    # Flush every message: when stdout is a pipe Python block-buffers it, so a
+    # streaming command (ws) would show nothing to the reader for a long time.
+    print(text, flush=True)
 
 
 def _client(args: argparse.Namespace) -> EasyTick:
@@ -125,8 +127,14 @@ def _cmd_ws(et: EasyTick, args: argparse.Namespace) -> Any:
     channel = args.channel
 
     def _on_frame(batch: List[dict]) -> None:
-        for item in batch:
-            _emit({"channel": channel, **item}, compact=getattr(args, "compact", False))
+        try:
+            for item in batch:
+                _emit({"channel": channel, **item}, compact=getattr(args, "compact", False))
+        except BrokenPipeError:
+            # Reader went away (e.g. `| head`): stop instead of reconnecting forever,
+            # and point stdout at devnull so the flush at exit doesn't fail again.
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            ws.close()
 
     if channel == "orderbook":
         ws.on_orderbook(_on_frame)
